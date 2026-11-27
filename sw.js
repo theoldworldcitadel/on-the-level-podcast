@@ -1,4 +1,4 @@
-const CACHE_NAME = "on-the-level-podcast-v6";
+const CACHE_NAME = "on-the-level-podcast-v7";
 const STATIC_ASSETS = [
   "./manifest.json",
   "./icon.png",
