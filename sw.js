@@ -1,4 +1,4 @@
-const CACHE_NAME = "on-the-level-podcast-v5";
+const CACHE_NAME = "on-the-level-podcast-v6";
 const STATIC_ASSETS = [
   "./manifest.json",
   "./icon.png",
@@ -35,7 +35,8 @@ self.addEventListener("fetch", function (event) {
     req.mode === "navigate" ||
     url.pathname.endsWith("/") ||
     url.pathname.endsWith("/index.html") ||
-    url.pathname.endsWith("/sw.js");
+    url.pathname.endsWith("/sw.js") ||
+    url.pathname.endsWith("/episodes.json");
   const isRemote = url.origin !== self.location.origin;
 
   if (isRemote || isPage) {

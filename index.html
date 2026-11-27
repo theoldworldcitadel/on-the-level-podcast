@@ -82,8 +82,48 @@
         let checking = false;
         const CHANNEL_ID = "UCmzoBHTbelmMzFjHf_uT65A";
         const STORAGE_KEY = "otl_extra_episodes_v1";
+        const ID_RE = /^[A-Za-z0-9_-]{11}$/;
+        let serverVideos = [];
+
+        function isValidId(id) { return typeof id === "string" && ID_RE.test(id); }
+
+        function cleanEpisode(v) {
+            if (!v || !isValidId(v.id)) return null;
+            return {
+                id: v.id,
+                title: String(v.title || "On The Level Podcast"),
+                desc: String(v.desc || ""),
+                thumb: "https://i.ytimg.com/vi/" + v.id + "/hqdefault.jpg",
+                date: String(v.date || ""),
+                published: String(v.published || ""),
+                category: v.category || "interview"
+            };
+        }
+
+        function fetchWithTimeout(url, ms, opts) {
+            const ctl = typeof AbortController !== "undefined" ? new AbortController() : null;
+            const t = setTimeout(function () { if (ctl) ctl.abort(); }, ms);
+            const o = Object.assign({}, opts || {}, ctl ? { signal: ctl.signal } : {});
+            return fetch(url, o).finally(function () { clearTimeout(t); });
+        }
+
+        // episodes.json is updated automatically every hour by a GitHub Action from the YouTube feed.
+        async function loadServerEpisodes() {
+            try {
+                const r = await fetchWithTimeout("episodes.json?t=" + Date.now(), 10000, { cache: "no-store" });
+                if (!r.ok) return false;
+                const list = await r.json();
+                if (!Array.isArray(list) || !list.length) return false;
+                const cleaned = list.map(cleanEpisode).filter(Boolean);
+                if (!cleaned.length) return false;
+                serverVideos = cleaned;
+                return true;
+            } catch (e) { return false; }
+        }
 
         const hardcodedVideos = [
+            { id: "T9gp50SGhzo", title: "Episode 36: Thanksgiving, George Washington", desc: "A conversation & celebration of Thanksgiving and George Washington", thumb: "https://i.ytimg.com/vi/T9gp50SGhzo/hqdefault.jpg", date: "November 26, 2026", category: "historical" },
+            { id: "36LYb7XTizI", title: "Episode 35: Grand Secretary & Past Honorary Grand Master Of the State Of Illinois", desc: "A Conversation with Grand Secretary & Past Honorary Most Worshipful Grand Master Of Ancient Free & Accepted Mason", thumb: "https://i.ytimg.com/vi/36LYb7XTizI/hqdefault.jpg", date: "November 1, 2026", category: "interview" },
             { id: "UPSrcirxVbg", title: "Episode 34: Grand Master Of Indiana F & AM", desc: "Interview with the Most Worshipful Grand Master of Indiana USA Free & Accepted Masons", thumb: "https://i.ytimg.com/vi/UPSrcirxVbg/hqdefault.jpg", date: "September 21, 2026", category: "interview" },
             { id: "djTR82y_Az4", title: "Episode 33: The Prelude", desc: "The Prelude to the Further Light historical series", thumb: "https://i.ytimg.com/vi/djTR82y_Az4/hqdefault.jpg", date: "September 6, 2026", category: "historical" },
             { id: "N_3hf3M7n6M", title: "Episode 32: Further Light", desc: "Regular & Irregular Freemasonry since 1877 - Setting the Record Straight", thumb: "https://i.ytimg.com/vi/N_3hf3M7n6M/hqdefault.jpg", date: "August 7, 2026", category: "historical" },
@@ -143,15 +183,15 @@
         function loadSavedExtras() {
             try {
                 const parsed = JSON.parse(localStorage.getItem(STORAGE_KEY) || "[]");
-                return Array.isArray(parsed) ? parsed : [];
+                return Array.isArray(parsed) ? parsed.map(cleanEpisode).filter(Boolean) : [];
             } catch (e) {
                 return [];
             }
         }
 
         function persistExtras(list) {
-            const hardcodedIds = new Set(hardcodedVideos.map(function (v) { return v.id; }));
-            const extras = list.filter(function (v) { return v && v.id && !hardcodedIds.has(v.id); });
+            const builtIn = new Set(hardcodedVideos.concat(serverVideos).map(function (v) { return v.id; }));
+            const extras = list.map(cleanEpisode).filter(function (v) { return v && !builtIn.has(v.id); });
             localStorage.setItem(STORAGE_KEY, JSON.stringify(extras));
         }
 
@@ -159,12 +199,16 @@
             const extras = incoming || [];
             const seen = new Set();
             const out = [];
-            extras.concat(hardcodedVideos).forEach(function (v) {
-                if (!v || !v.id || seen.has(v.id)) return;
+            extras.concat(serverVideos, hardcodedVideos).forEach(function (v) {
+                v = cleanEpisode(v);
+                if (!v || seen.has(v.id)) return;
                 seen.add(v.id);
                 out.push(v);
             });
-            return out;
+            // Newest first; entries without a readable date keep their place at the end of their group.
+            return out.map(function (v, i) { return { v: v, i: i, t: Date.parse(v.published || v.date) || 0 }; })
+                .sort(function (a, b) { return (b.t - a.t) || (a.i - b.i); })
+                .map(function (x) { return x.v; });
         }
 
         function visibleVideos() {
@@ -197,25 +241,43 @@
             renderVideos(visibleVideos());
         }
 
+        function longDate(iso) {
+            const d = new Date(iso);
+            if (isNaN(d)) return "";
+            return d.toLocaleDateString("en-US", { month: "long", day: "numeric", year: "numeric", timeZone: "America/Chicago" });
+        }
+
+        function niceTitle(raw) {
+            const m = raw.match(/episode\s*#?\s*(\d+)/i);
+            const rest = raw.replace(/on the level podcast\.?/ig, " ").replace(/episode\s*#?\s*\d+\s*:?/ig, " ")
+                .replace(/\s+/g, " ").replace(/^[\s.,:;-]+|[\s.,:;-]+$/g, "").trim();
+            if (m) return "Episode " + m[1] + (rest ? ": " + rest : "");
+            return rest || raw;
+        }
+
         function extractVideoId(item) {
-            if (item.link && item.link.indexOf("v=") !== -1) return item.link.split("v=")[1].split("&")[0];
-            if (item.guid && item.guid.indexOf(":") !== -1) return item.guid.split(":").pop();
-            if (item.url && item.url.indexOf("v=") !== -1) return item.url.split("v=")[1].split("&")[0];
-            if (item.id && String(item.id).indexOf(":") !== -1) return String(item.id).split(":").pop();
-            return item.id || "";
+            const candidates = [item.guid, item.link, item.url, item.id];
+            for (let i = 0; i < candidates.length; i++) {
+                const c = String(candidates[i] || "");
+                const m = c.match(/(?:v=|yt:video:|youtu\.be\/|\/shorts\/|\/embed\/)([A-Za-z0-9_-]{11})(?![A-Za-z0-9_-])/);
+                if (m) return m[1];
+                if (isValidId(c)) return c;
+            }
+            return "";
         }
 
         function mapChannelItem(item) {
             const videoId = extractVideoId(item);
-            const title = decodeHtml(item.title || "On The Level Podcast");
+            const title = niceTitle(decodeHtml(item.title || "On The Level Podcast"));
             const rawDesc = decodeHtml(item.description || item.content || "");
             const desc = rawDesc.replace(/\s+/g, " ").substring(0, 90);
             return {
                 id: videoId,
                 title: title,
                 desc: desc ? desc + "..." : "On The Level Podcast",
-                thumb: item.thumbnail || ("https://i.ytimg.com/vi/" + videoId + "/hqdefault.jpg"),
-                date: item.pubDate ? new Date(item.pubDate).toLocaleDateString() : "",
+                thumb: "https://i.ytimg.com/vi/" + videoId + "/hqdefault.jpg",
+                date: item.pubDate ? longDate(item.pubDate.replace(" ", "T") + "Z") : "",
+                published: item.pubDate ? item.pubDate.replace(" ", "T") + "Z" : "",
                 category: guessCategory(title, rawDesc)
             };
         }
@@ -230,20 +292,21 @@
                     const els = entry.getElementsByTagName(name);
                     return els.length ? (els[0].textContent || "") : "";
                 }
-                const id = textOf("yt:videoId") || textOf("id").split(":").pop();
+                const id = (textOf("yt:videoId") || textOf("id").split(":").pop() || "").trim();
                 const title = decodeHtml(textOf("title"));
                 const desc = decodeHtml(textOf("media:description") || textOf("summary"));
                 const published = textOf("published") || textOf("updated");
                 let thumb = "";
                 const thumbs = entry.getElementsByTagName("media:thumbnail");
                 if (thumbs.length) thumb = thumbs[0].getAttribute("url") || "";
-                if (!id) continue;
+                if (!isValidId(id)) continue;
                 out.push({
                     id: id,
-                    title: title || "On The Level Podcast",
+                    title: niceTitle(title || "On The Level Podcast"),
                     desc: desc ? desc.replace(/\s+/g, " ").substring(0, 90) + "..." : "On The Level Podcast",
                     thumb: thumb || ("https://i.ytimg.com/vi/" + id + "/hqdefault.jpg"),
-                    date: published ? new Date(published).toLocaleDateString() : "",
+                    date: published ? longDate(published) : "",
+                    published: published,
                     category: guessCategory(title, desc)
                 });
             }
@@ -254,15 +317,15 @@
             const feed = "https://www.youtube.com/feeds/videos.xml?channel_id=" + CHANNEL_ID;
             try {
                 const rssUrl = "https://api.rss2json.com/v1/api.json?rss_url=" + encodeURIComponent(feed);
-                const response = await fetch(rssUrl);
+                const response = await fetchWithTimeout(rssUrl, 12000, { cache: "no-store" });
                 const data = await response.json();
                 if (data.items && data.items.length) {
-                    return data.items.map(mapChannelItem).filter(function (v) { return !!v.id; });
+                    return data.items.map(mapChannelItem).filter(function (v) { return isValidId(v.id); });
                 }
             } catch (e) {}
             try {
                 const proxy = "https://api.allorigins.win/raw?url=" + encodeURIComponent(feed);
-                const response = await fetch(proxy);
+                const response = await fetchWithTimeout(proxy, 12000, { cache: "no-store" });
                 const xmlText = await response.text();
                 return parseAtom(xmlText);
             } catch (e2) {
@@ -276,6 +339,8 @@
             const status = document.getElementById("status");
             if (!isAuto) status.textContent = "Checking On The Level Podcast channel...";
             try {
+                await loadServerEpisodes();
+                allVideos = mergeVideos(loadSavedExtras().concat(allVideos));
                 const channelVideos = await fetchChannelItems();
                 const existingIds = new Set(allVideos.map(function (v) { return v.id; }));
                 const freshNew = channelVideos.filter(function (v) { return v.id && !existingIds.has(v.id); });
@@ -284,10 +349,13 @@
                     persistExtras(allVideos);
                     renderVideos(visibleVideos());
                     status.textContent = "Added " + freshNew.length + " new On The Level episode(s) automatically.";
-                } else if (!isAuto) {
-                    status.textContent = "No newer On The Level episodes found. Latest list loaded.";
                 } else {
+                    renderVideos(visibleVideos());
+                    if (!isAuto) {
+                    status.textContent = "No newer On The Level episodes found. Latest list loaded.";
+                    } else {
                     status.textContent = "Auto-updated from YouTube. " + allVideos.length + " episodes. New episodes appear here when posted.";
+                    }
                 }
             } catch (e) {
                 console.error(e);
@@ -298,6 +366,7 @@
 
         function startAutoUpdate() {
             allVideos = mergeVideos(loadSavedExtras().concat(hardcodedVideos));
+            try { persistExtras(allVideos); } catch (e) {} // rewrites saved list without any malformed IDs
             renderVideos(visibleVideos());
             document.getElementById("status").textContent = "Loaded " + allVideos.length + " episodes. Checking YouTube for new ones...";
             checkForNewEpisodes(true);
@@ -312,7 +381,7 @@
         window.onload = function () {
             startAutoUpdate();
             if ("serviceWorker" in navigator) {
-                navigator.serviceWorker.register("./sw.js?v=3").then(function (reg) {
+                navigator.serviceWorker.register("./sw.js?v=6").then(function (reg) {
                     if (reg.update) reg.update();
                 });
                 navigator.serviceWorker.addEventListener("controllerchange", function () {
