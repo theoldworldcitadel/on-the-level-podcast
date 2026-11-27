@@ -1,0 +1,59 @@
+name: Update episodes from YouTube
+
+on:
+  schedule:
+    - cron: "17 * * * *"   # every hour at :17 (UTC)
+  workflow_dispatch:
+
+permissions:
+  contents: write
+  pages: write
+
+concurrency:
+  group: update-episodes
+  cancel-in-progress: false
+
+jobs:
+  update:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "20"
+      - name: Pull YouTube feed and add new episodes (never removes any)
+        run: node scripts/update-episodes.mjs
+      - name: Check episodes.json is still valid
+        run: |
+          node -e '
+            const d = require("./episodes.json");
+            if (!Array.isArray(d) || d.length < 36) throw new Error("episode list shrank");
+            const ids = d.map(e => e.id);
+            if (ids.some(i => !/^[A-Za-z0-9_-]{11}$/.test(i))) throw new Error("bad id");
+            if (new Set(ids).size !== ids.length) throw new Error("duplicate id");
+            console.log(d.length + " episodes OK");'
+      - name: Commit and publish if anything changed
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          if git diff --quiet -- episodes.json sw.js; then
+            echo "No new episodes."
+            # Keep the hourly schedule alive: GitHub pauses schedules after 60 days with no commits.
+            last=$(git log -1 --format=%ct)
+            if [ $(( $(date +%s) - last )) -gt $(( 45 * 86400 )) ]; then
+              git config user.name "otl-episode-bot"
+              git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+              git commit --allow-empty -m "Keep episode auto-update schedule active"
+              git push
+            fi
+            exit 0
+          fi
+          git config user.name "otl-episode-bot"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add episodes.json sw.js
+          git commit -m "Auto-add new On The Level episode(s) from YouTube"
+          git push
+          gh api -X POST "repos/${GITHUB_REPOSITORY}/pages/builds" >/dev/null || echo "Pages build request skipped (push will still deploy)."
